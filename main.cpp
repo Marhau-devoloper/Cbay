@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <signal.h>
+#include <map>
 using namespace std;
 using json = nlohmann::json;
 
@@ -26,13 +27,15 @@ json GetList(string* RawJson){
         cout << "Invalid Name" << endl;
         exit(0);
     }else{
+        short int bestval;
+        map<char,char> best;
         if (CookedJson.size() > 1){
             for (auto it = CookedJson.begin(); it != CookedJson.end(); )
             {
                 int seeders = stoi((*it)["seeders"].get<string>());
                 int leechers = stoi((*it)["leechers"].get<string>());
 
-                if (seeders <= 2 && leechers <= 2)
+                if (seeders <= 4 && leechers <= 2)
                 {
                     it = CookedJson.erase(it);
                 }
@@ -72,42 +75,68 @@ pid_t aria_pid = -1;
 
 void Download(string Hash, string Path)
 {
-    string magnet =
-        "magnet:?xt=urn:btih:" + Hash +
-        "&tr=udp://tracker.opentrackr.org:1337/announce"
-        "&tr=udp://tracker.openbittorrent.com:80/announce"
-        "&tr=udp://tracker.torrent.eu.org:451/announce";
+string magnet =
+    "magnet:?xt=urn:btih:" + Hash +
+    "&tr=udp://tracker.opentrackr.org:1337/announce"
+    "&tr=udp://tracker.openbittorrent.com:80/announce"
+    "&tr=udp://tracker.torrent.eu.org:451/announce"
+    "&tr=udp://open.stealth.si:80/announce"
+    "&tr=udp://exodus.desync.com:6969/announce"
+    "&tr=udp://tracker.tiny-vps.com:6969/announce"
+    "&tr=udp://open.demonii.com:1337/announce"
+    "&tr=http://tracker.opentrackr.org:1337/announce";
 
-    aria_pid = fork();
+aria_pid = fork();
 
-    if (aria_pid == 0)
-    {
-        execlp(
-            "aria2c",
-            "aria2c",
-            magnet.c_str(),
-            "-d",
-            Path.c_str(),
-            "--seed-time=0",
-            "--enable-dht=true",
-            "--max-overall-download-limit=0",
-            "--bt-max-peers=100",
-            nullptr
-        );
-
-        exit(1);
-    }
-
-    cout << "aria2c PID: " << aria_pid << endl;
+if (aria_pid == 0)
+{
+    setpgid(0, 0);
+    execlp(
+        "aria2c", "aria2c",
+        magnet.c_str(),
+        "-d", Path.c_str(),
+        "--no-conf=true",
+        "--seed-time=0",
+        "--enable-dht=true",
+        "--enable-dht6=true",
+        "--dht-file-path=/tmp/aria2-dht.dat",
+        "--dht-file-path6=/tmp/aria2-dht6.dat",
+        "--bt-enable-lpd=true",
+        "--enable-peer-exchange=true",
+        "--bt-max-peers=0",
+        "--bt-request-peer-speed-limit=10M",
+        "--bt-save-metadata=true",
+        "--file-allocation=none",
+        "--disk-cache=64M",
+        "--listen-port=6881-6999",
+        "--dht-listen-port=6881-6999",
+        nullptr
+    );
+    _exit(1);
+}
+setpgid(aria_pid, aria_pid);
 }
 
 void StopDownload()
 {
-    if (aria_pid > 0)
+    if (aria_pid <= 0)
+        return;
+
+    pid_t pid = aria_pid;
+    aria_pid = -1;                    
+
+    kill(pid, SIGTERM);                  
+
+   
+    for (int i = 0; i < 100; i++)
     {
-        kill(aria_pid, SIGTERM);
-        waitpid(aria_pid, nullptr, 0);
+        if (waitpid(pid, nullptr, WNOHANG) != 0)
+            return;                     
+        usleep(100000);                  
     }
+
+    kill(pid, SIGKILL);                
+    waitpid(pid, nullptr, 0);
 }
 void SignalHandler(int signal)
 {
@@ -160,15 +189,51 @@ int main(){
     if (List == "{}"){
         exit(0);
     }
-    cout << "===============================================================================" << endl;
-    for(int x = 0; x < List.size(); x++){
-        cout << "|" << " Num " << x << " Name " << List[x]["name"] << " size " << to_string(stoll(List[x]["size"].get<string>()) / 1000000) + " MB" << " Seeders " << List[x]["seeders"] << " leechers " << List[x]["leechers"]<< endl; 
-    }
-    cout << "===============================================================================" << endl;
+    size_t longest = 0;
+    short int seeds;
+    string SaveLine;
+    vector<string> lst; 
+    for(int x = 0; x < List.size() || x > List.size(); x++){
+        string name     = List[x]["name"].get<string>();
+        string seeders  = List[x]["seeders"].get<string>();
+        string leechers = List[x]["leechers"].get<string>();
+        long long sizeMB = stoll(List[x]["size"].get<string>()) / 1000000;
 
-    cout << "Choose NUM from " << "0 to " << (List.size() - 1 ) << endl;
+        string SaveLine = name +
+                        "  |size " + to_string(sizeMB) + " MB" + "|" + 
+                        "Seeders " + seeders + "|" +
+                        "leechers " + leechers + "|";
+        if (stoi(List[x]["seeders"].get<string>()) > seeds && stoi(List[x]["seeders"].get<string>()) > 10){
+            seeds = stoi(List[x]["seeders"].get<string>());
+            if (SaveLine.size() > longest) {
+                longest = 12 + SaveLine.length();
+            }
+            lst.insert(lst.begin(),SaveLine);
+        }else if (stoi(List[x]["seeders"].get<string>()) > 10)
+        {
+            if (SaveLine.size() > longest) {
+                longest = 12 + SaveLine.length();
+            }
+            lst.push_back(SaveLine);
+        }
+        
+        }
+    
+    cout << string(longest, '_') <<endl;
+    for(int x = 0; x < lst.size() || x > lst.size(); x++){
+        cout << "| Number " << x << " | "<< lst[x] << endl;
+       
+        cout << string(longest, '_') <<endl;
+        
+        
+        
+    }
+    
+    cout << endl;
+    cout << "All results was sorted by count of seeders";
+    cout << "Choose Number from " << "0 to " << (List.size() - 1 ) << endl;
     int choice;
-    cout << "Num:";
+    cout << "Number:";
     cin >> choice;
     
     if (choice > List.size()){
